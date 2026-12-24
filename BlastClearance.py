@@ -56,26 +56,28 @@ def join_features(table_1, table_2, join_field):
 
 
 # This function is used to check whether the blocks exist in the BlockInventory database
-def blocks_check(block_list_input, sde_block_table, search_field_name):
+# The blocks are compared to the block array, which was already read from the database
+def blocks_check(block_list_input, block_array_p, sde_block_table, search_field_name):
     arc_output("Checking if blocks exist in the Database...")
     # Empty error list to which all non-existent block numbers are added
     error_list = []
-    field = [search_field_name]
+    # The database ignores upper/lower case and trailing spaces
+    found_blocks = {str(block[1]).rstrip().lower() for block in block_array_p}
 
     # Loop through the blocks as provided by the user
     for block in block_list_input:
-        # Search criteria
-        where_clause = f"{search_field_name} = '{block}'"
-        # Initiate a Search Cursor
-        with arcpy.da.SearchCursor(sde_block_table, field, where_clause) as row:
-            # Provide output if the block is found in the table
-            try:
-                row.next()
-                arc_output(f"Block {block} Found")
-            # Add block number to the error list if it is not found in the table and provide output to the user
-            except:
-                error_list.append(block)
-                arc_output(f"Block {block} NOT Found")
+        found = str(block).rstrip().lower() in found_blocks
+        # Let the database confirm that a block is missing, since it may compare values differently
+        if not found:
+            where_clause = f"{search_field_name} = '{block}'"
+            with arcpy.da.SearchCursor(sde_block_table, [search_field_name], where_clause) as cursor:
+                found = next(cursor, None) is not None
+        if found:
+            arc_output(f"Block {block} Found")
+        # Add block number to the error list if it is not found in the table and provide output to the user
+        else:
+            error_list.append(block)
+            arc_output(f"Block {block} NOT Found")
     arc_output("Block Check Completed...")
 
     # If there is any data in the error list, arcgis pro must provide the user with an error message
@@ -96,18 +98,12 @@ def blocks_check(block_list_input, sde_block_table, search_field_name):
 # This function creates the SQL string to select blocks
 # Return the Search String
 def block_search_sql_query(block_list_input, block_number_field):
-    search_string = ""
-    if len(block_list_input) == 1:
-        search_string += f"{block_number_field} = '{block_list_input[0]}'"
-    else:
-        for count, block in enumerate(block_list_input):
-            if count == 0:
-                search_string += f"{block_number_field} = '{block}' OR "
-            elif count == len(block_list_input) - 1:
-                search_string += f"{block_number_field} = '{block}'"
-            else:
-                search_string += f"{block_number_field} = '{block}' OR "
-    return search_string
+    # An empty search string would select every block in the database
+    if len(block_list_input) == 0:
+        arcpy.AddError("No block numbers were provided.")
+        quit()
+    block_numbers = ", ".join(f"'{block}'" for block in block_list_input)
+    return f"{block_number_field} IN ({block_numbers})"
 
 
 # This function creates the SQL string to Select Block Shapes from the Block Status Table
@@ -140,21 +136,21 @@ def display_fields(table_p):
 def find_clearance_zones(spatref_p, blocks_p, scratch_machine_p, scratch_people_p, scratch_gdb_p, machine_rad_p,
                          people_rad_p, machine_single_p, people_single_p):
     with arcpy.EnvManager(outputCoordinateSystem=spatref_p):
-        # Create the two temporary buffer features
-        arc_output("Creating Machine Clearance Buffer")
-        temp_machine_buff_multi = arcpy.Buffer_analysis(blocks_p, scratch_machine_p, f"{machine_rad_p} Meters", "FULL",
-                                                        "ROUND", "ALL", None, "PLANAR")
-        arc_output("Machine Clearance Buffer Created")
-        arc_output("Creating People Clearance Buffer")
-        temp_people_buff_multi = arcpy.Buffer_analysis(blocks_p, scratch_people_p, f"{people_rad_p} Meters", "FULL",
-                                                       "ROUND",
-                                                       "ALL", None, "PLANAR")
-        arc_output("People Clearance Buffer Created")
-        # Create the temporary block feature
+        # Create the temporary block feature first, so that the buffers do not query the database again
         arc_output("Creating Temporary Block Feature")
         temp_block_feature = arcpy.FeatureClassToFeatureClass_conversion(blocks_p, scratch_gdb_p, "TEMP_BLOCKS")
         arc_output("Temporary Block Feature Created")
 
+        # Create the two temporary buffer features
+        arc_output("Creating Machine Clearance Buffer")
+        temp_machine_buff_multi = arcpy.Buffer_analysis(temp_block_feature, scratch_machine_p, f"{machine_rad_p} Meters", "FULL",
+                                                        "ROUND", "ALL", None, "PLANAR")
+        arc_output("Machine Clearance Buffer Created")
+        arc_output("Creating People Clearance Buffer")
+        temp_people_buff_multi = arcpy.Buffer_analysis(temp_block_feature, scratch_people_p, f"{people_rad_p} Meters", "FULL",
+                                                       "ROUND",
+                                                       "ALL", None, "PLANAR")
+        arc_output("People Clearance Buffer Created")
         # Drop Polygons to Single Part Features
         arc_output("Drop to Single Part - Initializing")
         temp_machine_buff = arcpy.MultipartToSinglepart_management(scratch_machine_p, machine_single_p)
@@ -175,9 +171,8 @@ def find_clearance_zones(spatref_p, blocks_p, scratch_machine_p, scratch_people_
 def data_management(block_input_feature, equipment_buffer, people_buffer, roads, date_sql_string, elevation_datum_input,
                     blast_clearance_id, date_string, user, resourced_dir, cad_output_dir, mine_spatial_reference,
                     master_block_feature, master_clearance_feature, block_array, roads_master_fc):
-    # Create lists to enable iteration for adding and calculating fields
+    # Create list to enable iteration for adding fields
     clearance_list = [equipment_buffer, people_buffer]
-    feature_list = [block_input_feature, equipment_buffer, people_buffer, roads]
 
     # Create string to display useful output to user (block feature name)
     block_feature_name = str(block_input_feature).split("\\")[-1]
@@ -213,28 +208,19 @@ def data_management(block_input_feature, equipment_buffer, people_buffer, roads,
         arcpy.AddFields_management(roads, missing_fields)
     arc_output(f"Fields added to {roads_feature_name}")
 
-    # Calculate Fields in all features
+    # Calculate Fields in all features, using a single call per feature
     arc_output(f"Calculating Fields")
-    for feature in feature_list:
+    calc_block_num(block_array, block_input_feature)
+    common_values = [["DateTime", date_sql_string], ["Mine", f"'{elevation_datum_input}'"],
+                     ["BlastClearId", f"'{blast_clearance_id}'"]]
+    feature_values = [(block_input_feature, [["Level", "'500'"]]),
+                      (equipment_buffer, [["Level", "'501'"], ["ClearanceType", "'Machine'"]]),
+                      (people_buffer, [["Level", "'502'"], ["ClearanceType", "'People'"]]),
+                      (roads, [["Level", "'503'"]])]
+    for feature, values in feature_values:
         feature_name = str(feature).split("\\")[-1]
-        if feature == block_input_feature:
-            arcpy.CalculateField_management(feature, "Level", "'500'", "PYTHON3")
-            arc_output(f"{feature_name} Level Calculated")
-            calc_block_num(block_array, block_input_feature)
-        elif feature == equipment_buffer:
-            arcpy.CalculateFields_management(feature, "PYTHON3", [["Level", "'501'"], ["ClearanceType", "'Machine'"]])
-            arc_output(f"{feature_name} Level & ClearanceType Calculated")
-        elif feature == people_buffer:
-            arcpy.CalculateFields_management(feature, "PYTHON3", [["Level", "'502'"], ["ClearanceType", "'People'"]])
-            arc_output(f"{feature_name} Level & ClearanceType Calculated")
-        elif feature == roads:
-            arcpy.CalculateField_management(feature, "Level", "'503'", "PYTHON3")
-        arcpy.CalculateField_management(feature, "DateTime", date_sql_string, "PYTHON3")
-        arc_output(f"{feature_name} DateTime Calculated")
-        arcpy.CalculateField_management(feature, "Mine", "'" + elevation_datum_input + "'", "PYTHON3")
-        arc_output(f"{feature_name} Mine Calculated")
-        arcpy.CalculateField_management(feature, "BlastClearId", "'" + blast_clearance_id + "'", "PYTHON3")
-        arc_output(f"{feature_name} BlastClearId Calculated")
+        arcpy.CalculateFields_management(feature, "PYTHON3", values + common_values)
+        arc_output(f"{feature_name} Fields Calculated")
     arc_output(f"Fields Calculated")
 
     # Call the Create CAD Folders function to create folders, export to CAD and copy CAD files
@@ -443,27 +429,31 @@ def update_reference_file(blast_cad_file_p, reference_file_p):
                        f"to\n\t{reference_file_p}")
 
 
+# This function reads the values of the given IDs from a table using a single query
+# Return a dictionary with the IDs as keys
+def read_lookup(table_p, id_field_p, value_field_p, ids_p):
+    if len(ids_p) == 0:
+        return {}
+    where_clause = f"{id_field_p} IN ({', '.join(str(row_id) for row_id in ids_p)})"
+    with arcpy.da.SearchCursor(table_p, [id_field_p, value_field_p], where_clause) as cursor:
+        return {row[0]: row[1] for row in cursor}
+
+
 # This function finds the Elevation Datum name (mine name) from the BlockInventory Database
 # The script is terminated if the blocks do not all belong to the same mine
 def find_elevation_datum(block_array_p, sde_level_p, sde_elevation_datum_p):
+    # Read all levels and elevation datums in one query each
+    level_ids = {row[3] for row in block_array_p if row[3] is not None}
+    level_datums = read_lookup(sde_level_p, "LevelId", "ElevationDatumId", level_ids)
+    datum_ids = {datum_id for datum_id in level_datums.values() if datum_id is not None}
+    datum_names = read_lookup(sde_elevation_datum_p, "ElevationDatumId", "Name", datum_ids)
+
     # Dictionary with mine names as keys and lists of block numbers as values
     mine_blocks = {}
 
     for block_id, block_number, status_id, level_id in block_array_p:
-        elevation_datum_id = None
-        mine_name = None
-
-        with arcpy.da.SearchCursor(sde_level_p, ["LevelId", "ElevationDatumId"], f"LevelId = {level_id}") as cursor:
-            for row in cursor:
-                elevation_datum_id = row[1]
-                break
-
-        if elevation_datum_id is not None:
-            with arcpy.da.SearchCursor(sde_elevation_datum_p, ["ElevationDatumId", "Name"],
-                                       f"ElevationDatumId = {elevation_datum_id}") as cursor:
-                for row in cursor:
-                    mine_name = row[1]
-                    break
+        elevation_datum_id = level_datums.get(level_id)
+        mine_name = datum_names.get(elevation_datum_id)
 
         if mine_name is None:
             arcpy.AddError(f"No mine could be found for block {block_number} (Level ID: {level_id}).")
@@ -627,15 +617,16 @@ master_roads_fc = os.path.join(working_gdb, "SisBlastRoads")
 all_roads_fc = os.path.join(portal_backup_geodatabase, "Road_Edge")
 road_scratch_fc = os.path.join(scratch_gdb, "TEMP_ROADS")
 
-# Check whether blocks exist in the Blocks table
-blocks_check(block_list_input=block_input,
-             sde_block_table=sde_block_path,
-             search_field_name="Number")
-
 block_search = block_search_sql_query(block_list_input=block_input,
                                       block_number_field="Number")
 
 block_select_array = make_block_array(block_search, sde_block_path)
+
+# Check whether blocks exist in the Blocks table
+blocks_check(block_list_input=block_input,
+             block_array_p=block_select_array,
+             sde_block_table=sde_block_path,
+             search_field_name="Number")
 
 block_shape_search = block_status_sql_query(block_select_array)
 
