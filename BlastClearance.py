@@ -368,28 +368,45 @@ def create_cad_folders(date_string_p, user_p, blast_id_p, mine_p, resources_p, c
     arc_output("Files Copied")
 
 
-# This function find the Elevation Datum name from the BlockInventory Database
+# This function finds the Elevation Datum name (mine name) from the BlockInventory Database
+# The script is terminated if the blocks do not all belong to the same mine
 def find_elevation_datum(block_array_p, sde_level_p, sde_elevation_datum_p):
-    # Find first LevelId in the BlockArray
-    for count, row in enumerate(block_array_p):
-        level_id = block_array_p[count][3]
-        arc_output(f"Level ID: {block_array_p[count][3]}")
-        break
+    # Dictionary with mine names as keys and lists of block numbers as values
+    mine_blocks = {}
 
-    with arcpy.da.SearchCursor(sde_level_p, ["LevelId", "ElevationDatumId"], f"LevelId = {level_id}") as cursor:
-        for row in cursor:
-            elevation_datum_id = row[1]
-            arc_output(f"Elevation Datum ID: {elevation_datum_id}")
-            break
+    for block_id, block_number, status_id, level_id in block_array_p:
+        elevation_datum_id = None
+        mine_name = None
 
-    with arcpy.da.SearchCursor(sde_elevation_datum_p, ["ElevationDatumId", "Name"], f"ElevationDatumId = "
-                                                                                    f"{elevation_datum_id}") as cursor:
-        for row in cursor:
-            mine_name = row[1]
-            arc_output(f"Mine Name: {mine_name}")
-            break
+        with arcpy.da.SearchCursor(sde_level_p, ["LevelId", "ElevationDatumId"], f"LevelId = {level_id}") as cursor:
+            for row in cursor:
+                elevation_datum_id = row[1]
+                break
 
-    return mine_name
+        if elevation_datum_id is not None:
+            with arcpy.da.SearchCursor(sde_elevation_datum_p, ["ElevationDatumId", "Name"],
+                                       f"ElevationDatumId = {elevation_datum_id}") as cursor:
+                for row in cursor:
+                    mine_name = row[1]
+                    break
+
+        if mine_name is None:
+            arcpy.AddError(f"No mine could be found for block {block_number} (Level ID: {level_id}).")
+            quit()
+
+        arc_output(f"Block {block_number}: Level ID {level_id}, Elevation Datum ID {elevation_datum_id}, "
+                   f"Mine Name {mine_name}")
+        mine_blocks.setdefault(mine_name, []).append(str(block_number))
+
+    if len(mine_blocks) > 1:
+        error_string = "The selected blocks belong to more than one mine:\n\n"
+        for mine_name, block_numbers in mine_blocks.items():
+            error_string += f"\t{mine_name}: {', '.join(block_numbers)}\n"
+        error_string += "\nPlease run the tool separately for each mine."
+        arcpy.AddError(error_string)
+        quit()
+
+    return list(mine_blocks)[0]
 
 
 # This function is used to create an array containing the BlockId, Number, CurrentStatusId and LevelId
@@ -431,10 +448,14 @@ def calc_block_num(block_array, block_temp_feature):
 # Return the list of block numbers
 def block_file_to_list(blocks_file):
     with open(blocks_file) as file:
-        block_list = [line.rstrip() for line in file]
+        # Remove slashes and surrounding whitespace, and skip blank lines
+        block_list = [line.replace("/", "").strip() for line in file if line.strip()]
 
-    for block in block_list:
-        block.replace("/", "")
+    # An empty list would result in an empty search string, which selects every block in the database
+    if len(block_list) == 0:
+        arcpy.AddError(f"No block numbers found in {blocks_file}.")
+        quit()
+
     # TODO: Test Printout
     arc_output(block_list)
     return block_list
