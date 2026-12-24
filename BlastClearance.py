@@ -238,17 +238,18 @@ def data_management(block_input_feature, equipment_buffer, people_buffer, roads,
     arc_output(f"Fields Calculated")
 
     # Call the Create CAD Folders function to create folders, export to CAD and copy CAD files
-    create_cad_folders(date_string_p=date_string,
-                       user_p=user,
-                       blast_id_p=blast_clearance_id,
-                       mine_p=elevation_datum_input,
-                       resources_p=resourced_dir,
-                       cad_output_p=cad_output_dir,
-                       sis_spat_ref_p=mine_spatial_reference,
-                       block_fc_p=block_input_feature,
-                       machine_fc_p=equipment_buffer,
-                       people_fc_p=people_buffer,
-                       roads_fc_p=roads)
+    blast_cad_file, reference_file = create_cad_folders(
+        date_string_p=date_string,
+        user_p=user,
+        blast_id_p=blast_clearance_id,
+        mine_p=elevation_datum_input,
+        resources_p=resourced_dir,
+        cad_output_p=cad_output_dir,
+        sis_spat_ref_p=mine_spatial_reference,
+        block_fc_p=block_input_feature,
+        machine_fc_p=equipment_buffer,
+        people_fc_p=people_buffer,
+        roads_fc_p=roads)
 
     # Append to Master Features
     arc_output("Appending Features")
@@ -262,6 +263,9 @@ def data_management(block_input_feature, equipment_buffer, people_buffer, roads,
     arcpy.Append_management(roads, roads_master_fc, "TEST")
     arc_output(f"{roads_feature_name} appended to {master_roads_feature_name}")
     arc_output("Features Appended")
+
+    # Update the shared reference file, now that the blast is complete
+    update_reference_file(blast_cad_file, reference_file)
 
     # Delete Scratch Features
     arc_output("Deleting Features")
@@ -363,7 +367,7 @@ def remove_blast_folder(blast_folder_p, date_string_p, blast_id_p):
         if not os.path.isdir(blast_folder_p):
             return
         for file_name in os.listdir(blast_folder_p):
-            if file_name.startswith(f"{date_string_p}_ID{blast_id_p}_") and file_name.lower().endswith(".dgn"):
+            if file_name.startswith(f"{date_string_p}_ID{blast_id_p}_"):
                 os.remove(os.path.join(blast_folder_p, file_name))
         if os.listdir(blast_folder_p):
             arcpy.AddWarning(f"Folder {blast_folder_p} was kept because it contains other files.")
@@ -386,17 +390,10 @@ def create_cad_folders(date_string_p, user_p, blast_id_p, mine_p, resources_p, c
     cad_out_file = os.path.join(reference_path, cad_name)
     master_blast_file = os.path.join(resources_p, master_name)
 
-    # Export Blocks and Clearance Zones to relevant CAD file
-    arc_output("Exporting Features to CAD")
-    features_to_export = [block_fc_p, machine_fc_p, people_fc_p, roads_fc_p]
-    with arcpy.EnvManager(outputCoordinateSystem=sis_spat_ref_p):
-        arcpy.ExportCAD_conversion(in_features=features_to_export,
-                                   Output_Type="DGN_V8",
-                                   Output_File=cad_out_file,
-                                   Ignore_FileNames="Ignore_Filenames_in_Tables",
-                                   Append_To_Existing="Overwrite_Existing_Files",
-                                   Seed_File=seed_file_path)
-    arc_output("Features Exported to CAD")
+    # Fail before anything is exported if the reference file is locked, e.g. open in a CAD program
+    if os.path.exists(cad_out_file):
+        with open(cad_out_file, "r+b"):
+            pass
 
     # String variables to assist with the creation of File Paths
     mine_underscore = mine_p.replace(" ", "_")
@@ -412,11 +409,38 @@ def create_cad_folders(date_string_p, user_p, blast_id_p, mine_p, resources_p, c
     Path(save_dir).mkdir(parents=True, exist_ok=True)
     arc_output("Folder Created")
 
-    # Copy files to folder created in previous step
+    # Export Blocks and Clearance Zones to the blast folder
+    # The shared reference file is only updated once all other steps succeeded
+    arc_output("Exporting Features to CAD")
+    features_to_export = [block_fc_p, machine_fc_p, people_fc_p, roads_fc_p]
+    with arcpy.EnvManager(outputCoordinateSystem=sis_spat_ref_p):
+        arcpy.ExportCAD_conversion(in_features=features_to_export,
+                                   Output_Type="DGN_V8",
+                                   Output_File=ref_copy_to_path,
+                                   Ignore_FileNames="Ignore_Filenames_in_Tables",
+                                   Append_To_Existing="Overwrite_Existing_Files",
+                                   Seed_File=seed_file_path)
+    arc_output("Features Exported to CAD")
+
+    # Copy the master file to the folder created in a previous step
     arc_output("Copying Files")
     shutil.copy(master_blast_file, blast_file_path)
-    shutil.copy(cad_out_file, ref_copy_to_path)
     arc_output("Files Copied")
+
+    return ref_copy_to_path, cad_out_file
+
+
+# This function replaces the shared reference file of the mine with the CAD file of the completed blast
+def update_reference_file(blast_cad_file_p, reference_file_p):
+    arc_output("Updating Reference File")
+    try:
+        shutil.copy(blast_cad_file_p, reference_file_p)
+        arc_output("Reference File Updated")
+    # The blast is already saved at this point, so tell the user how to complete the last step
+    except Exception as error:
+        arcpy.AddError(f"The blast was saved, but the reference file could not be updated: {error}\n"
+                       f"The reference file may still show a previous blast. Please copy\n\t{blast_cad_file_p}\n"
+                       f"to\n\t{reference_file_p}")
 
 
 # This function finds the Elevation Datum name (mine name) from the BlockInventory Database
