@@ -294,6 +294,31 @@ def get_blast_id(blast_table_p, mine_p, date_p):
             return str(row[1]), str(row[2])
 
 
+# This function removes the BlastID from the SishenBlasts table if the script fails after the ID was generated
+# The ID is kept if any features with the ID were already appended to the master features
+def remove_blast_id(blast_table_p, blast_id_p, date_p, master_features_p):
+    try:
+        for master_feature in master_features_p:
+            with arcpy.da.SearchCursor(master_feature, ["BlastClearId"], f"BlastClearId = '{blast_id_p}'") as cursor:
+                for row in cursor:
+                    arcpy.AddWarning(f"The script failed, but Blast Clearance ID {blast_id_p} was kept because "
+                                     f"features were already appended to the master features.\n"
+                                     f"Please check the master features for incomplete data.")
+                    return
+
+        where_clause = "DateTime = timestamp " + "'" + date_p + "'"
+        with arcpy.da.UpdateCursor(blast_table_p, ["BlastClearId"], where_clause) as cursor:
+            for row in cursor:
+                if str(row[0]) == blast_id_p:
+                    cursor.deleteRow()
+                    arcpy.AddWarning(f"The script failed. Blast Clearance ID {blast_id_p} was removed.")
+                    return
+        arcpy.AddWarning(f"The script failed. Blast Clearance ID {blast_id_p} was not found and not removed.")
+    # Do not hide the original error if the ID cannot be removed
+    except Exception as error:
+        arcpy.AddWarning(f"Blast Clearance ID {blast_id_p} could not be removed: {error}")
+
+
 # This function is used to create a folder in the correct subfolder where the CAD output of the blast will be saved.
 def create_cad_folders(date_string_p, user_p, blast_id_p, mine_p, resources_p, cad_output_p, sis_spat_ref_p,
                        block_fc_p, machine_fc_p, people_fc_p, roads_fc_p):
@@ -580,35 +605,43 @@ current_blast_id, current_user = get_blast_id(blast_table_p=sis_blasts_table,
                                               mine_p=mine_input,
                                               date_p=query_date_string)
 
-# Create the buffer & blocks features
-machine_buff, people_buff, temp_block_feature = find_clearance_zones(spatref_p=block_inventory_db_spatial_reference,
-                                                                     blocks_p=selected_blocks,
-                                                                     scratch_machine_p=machine_clear_scratch_fc,
-                                                                     scratch_people_p=people_clear_scratch_fc,
-                                                                     scratch_gdb_p=scratch_gdb,
-                                                                     machine_rad_p=machine_radius_input,
-                                                                     people_rad_p=people_radius_input,
-                                                                     machine_single_p=machine_clear_single_scratch_fc,
-                                                                     people_single_p=people_clear_single_scratch_fc)
+# Remove the blast ID again if any of the remaining steps fail
+try:
+    # Create the buffer & blocks features
+    machine_buff, people_buff, temp_block_feature = find_clearance_zones(spatref_p=block_inventory_db_spatial_reference,
+                                                                         blocks_p=selected_blocks,
+                                                                         scratch_machine_p=machine_clear_scratch_fc,
+                                                                         scratch_people_p=people_clear_scratch_fc,
+                                                                         scratch_gdb_p=scratch_gdb,
+                                                                         machine_rad_p=machine_radius_input,
+                                                                         people_rad_p=people_radius_input,
+                                                                         machine_single_p=machine_clear_single_scratch_fc,
+                                                                         people_single_p=people_clear_single_scratch_fc)
 
-roads = affected_roads(all_roads=all_roads_fc,
-                       block_input=temp_block_feature,
-                       scratch_roads_fc=road_scratch_fc)
+    roads = affected_roads(all_roads=all_roads_fc,
+                           block_input=temp_block_feature,
+                           scratch_roads_fc=road_scratch_fc)
 
-# Perform some data management tasks, append and export to CAD
-data_management(block_input_feature=temp_block_feature,
-                equipment_buffer=machine_buff,
-                people_buffer=people_buff,
-                roads=roads,
-                date_sql_string=arc_sql_date,
-                elevation_datum_input=mine_input,
-                blast_clearance_id=current_blast_id,
-                date_string=date_string,
-                user=current_user,
-                resourced_dir=resources_dir,
-                cad_output_dir=cad_output_dir,
-                mine_spatial_reference=sishen_local_spatial_reference,
-                master_block_feature=master_blocks_fc,
-                master_clearance_feature=master_clearance_fc,
-                block_array=block_select_array,
-                roads_master_fc=master_roads_fc)
+    # Perform some data management tasks, append and export to CAD
+    data_management(block_input_feature=temp_block_feature,
+                    equipment_buffer=machine_buff,
+                    people_buffer=people_buff,
+                    roads=roads,
+                    date_sql_string=arc_sql_date,
+                    elevation_datum_input=mine_input,
+                    blast_clearance_id=current_blast_id,
+                    date_string=date_string,
+                    user=current_user,
+                    resourced_dir=resources_dir,
+                    cad_output_dir=cad_output_dir,
+                    mine_spatial_reference=sishen_local_spatial_reference,
+                    master_block_feature=master_blocks_fc,
+                    master_clearance_feature=master_clearance_fc,
+                    block_array=block_select_array,
+                    roads_master_fc=master_roads_fc)
+except BaseException:
+    remove_blast_id(blast_table_p=sis_blasts_table,
+                    blast_id_p=current_blast_id,
+                    date_p=query_date_string,
+                    master_features_p=[master_blocks_fc, master_clearance_fc, master_roads_fc])
+    raise
