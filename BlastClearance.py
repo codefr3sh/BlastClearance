@@ -193,6 +193,16 @@ def data_management(block_input_feature, equipment_buffer, people_buffer, roads,
                                                      ["Level", "TEXT"], ["Number", "TEXT"]])
     arc_output(f"Fields added to {block_feature_name}")
 
+    # Add fields to roads feature specifically
+    # The roads are copied from the Road_Edge feature class, so only add the fields which do not exist yet
+    arc_output(f"Adding Fields to {roads_feature_name}")
+    existing_fields = [field.name.lower() for field in arcpy.ListFields(str(roads))]
+    road_fields = [["BlastClearId", "TEXT"], ["DateTime", "DATE"], ["Mine", "TEXT"], ["Level", "TEXT"]]
+    missing_fields = [field for field in road_fields if field[0].lower() not in existing_fields]
+    if len(missing_fields) > 0:
+        arcpy.AddFields_management(roads, missing_fields)
+    arc_output(f"Fields added to {roads_feature_name}")
+
     # Calculate Fields in all features
     arc_output(f"Calculating Fields")
     for feature in feature_list:
