@@ -20,6 +20,16 @@ from pathlib import Path
 # TODO: Investigate Block Dictionary instead of Block Array
 # TODO: Project folder - if scratch.gdb does not exist, create it.
 
+# Mines supported by the script, with the reference CAD file and master CAD file of each mine
+# The mine names must match the names in the ElevationDatum table of the BlockInventory database
+MINE_CAD_FILES = {
+    "North Mine": ("BLAST_NORTH_MINE.DGN", "NorthMaster.dgn"),
+    "South Mine": ("BLAST_SOUTH_MINE.DGN", "SouthMaster.dgn"),
+    "Lylyveld South": ("BLAST_LYLYVELD_SOUTH_MINE.DGN", "LylyveldSouthMaster.dgn"),
+    "Lylyveld North": ("BLAST_LYLYVELD_NORTH_MINE.DGN", "LylyveldNorthMaster.dgn")
+}
+
+
 # Functions
 # This functions gets the path where the '.aprx' file is located and returns the working directory
 def new_path():
@@ -291,31 +301,12 @@ def create_cad_folders(date_string_p, user_p, blast_id_p, mine_p, resources_p, c
     month_num = date_string_p[4:6]
     reference_path = os.path.join(resources_p, "ReferenceFiles")
     seed_file_path = os.path.join(resources_p, "BlastSeed.dgn")
-    north_mine_cad_name = "BLAST_NORTH_MINE.DGN"
-    south_mine_cad_name = "BLAST_SOUTH_MINE.DGN"
-    lylyveld_north_cad_name = "BLAST_LYLYVELD_NORTH_MINE.DGN"
-    lylyveld_south_cad_name = "BLAST_LYLYVELD_SOUTH_MINE.DGN"
 
-    # Build the path depending on inputs
-    if mine_p == "North Mine":
-        mine_path = os.path.join(cad_output_p, "North Mine")
-        cad_out_file = os.path.join(reference_path, north_mine_cad_name)
-        master_blast_file = os.path.join(resources_p, "NorthMaster.dgn")
-
-    elif mine_p == "South Mine":
-        mine_path = os.path.join(cad_output_p, "South Mine")
-        cad_out_file = os.path.join(reference_path, south_mine_cad_name)
-        master_blast_file = os.path.join(resources_p, "SouthMaster.dgn")
-
-    elif mine_p == "Lylyveld South":
-        mine_path = os.path.join(cad_output_p, "Lylyveld South")
-        cad_out_file = os.path.join(reference_path, lylyveld_south_cad_name)
-        master_blast_file = os.path.join(resources_p, "LylyveldSouthMaster.dgn")
-
-    elif mine_p == "Lylyveld North":
-        mine_path = os.path.join(cad_output_p, "Lylyveld North")
-        cad_out_file = os.path.join(reference_path, lylyveld_north_cad_name)
-        master_blast_file = os.path.join(resources_p, "LylyveldNorthMaster.dgn")
+    # Build the paths for the mine
+    cad_name, master_name = MINE_CAD_FILES[mine_p]
+    mine_path = os.path.join(cad_output_p, mine_p)
+    cad_out_file = os.path.join(reference_path, cad_name)
+    master_blast_file = os.path.join(resources_p, master_name)
 
     # Export Blocks and Clearance Zones to relevant CAD file
     arc_output("Exporting Features to CAD")
@@ -417,6 +408,15 @@ def find_elevation_datum(block_array_p, sde_level_p, sde_elevation_datum_p):
         quit()
 
     return list(mine_blocks)[0]
+
+
+# This function checks whether the mine is supported by the script
+# The script is terminated if there are no CAD files set up for the mine
+def mine_check(mine_p):
+    if mine_p not in MINE_CAD_FILES:
+        arcpy.AddError(f"The mine '{mine_p}' is not supported by this tool.\n"
+                       f"Supported mines: {', '.join(MINE_CAD_FILES)}")
+        quit()
 
 
 # This function is used to create an array containing the BlockId, Number, CurrentStatusId and LevelId
@@ -571,6 +571,9 @@ selected_blocks = make_block_status_query_layer(sde_p=block_inventory_sde,
 
 # Find Elevation Datum Name (Mine Name, e.g. North Mine / South Mine / Lylyveld South)
 mine_input = find_elevation_datum(block_select_array, sde_level_path, sde_elevation_datum_path)
+
+# Check that the mine is supported before a blast ID is generated
+mine_check(mine_input)
 
 # Generate a blast ID
 current_blast_id, current_user = get_blast_id(blast_table_p=sis_blasts_table,
