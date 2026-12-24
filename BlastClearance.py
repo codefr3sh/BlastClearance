@@ -45,16 +45,6 @@ def arc_output(message):
     arcpy.AddMessage(f"---{timestamp}: {message} ---")
 
 
-# This function is used to join two tabled
-# Return the joined feature layer
-# THIS FUNCTION IS NOT USED IN THE CURRENT ITERATION OF THE SCRIPT
-def join_features(table_1, table_2, join_field):
-    joined_table = arcpy.AddJoin_management(table_1, join_field, table_2, join_field, "KEEP_COMMON")
-    arc_output(f"{table_1.split('dbo.')[-1]} and {table_2.split('dbo.')[-1]} Tables joined using {join_field}")
-
-    return joined_table
-
-
 # This function is used to check whether the blocks exist in the BlockInventory database
 # The blocks are compared to the block array, which was already read from the database
 def blocks_check(block_list_input, block_array_p, sde_block_table, search_field_name):
@@ -109,27 +99,8 @@ def block_search_sql_query(block_list_input, block_number_field):
 # This function creates the SQL string to Select Block Shapes from the Block Status Table
 # Return the Search String
 def block_status_sql_query(block_array_p):
-    search_string = "select * from BlockStatus where "
-    if len(block_array_p) == 1:
-        search_string += f"(BlockId = {block_array_p[0][0]} AND StatusId = {block_array_p[0][2]})"
-    else:
-        for count, block in enumerate(block_array_p):
-            if count == len(block_array_p) - 1:
-                search_string += f"(BlockId = {block_array_p[count][0]} AND StatusId = {block_array_p[count][2]})"
-            else:
-                search_string += f"(BlockId = {block_array_p[count][0]} AND StatusId = {block_array_p[count][2]}) OR "
-
-    return search_string
-
-
-# This function is used to display fields within the selected table
-# This is useful for testing and troubleshooting purposes
-def display_fields(table_p):
-    arcpy.AddMessage(f"Fields in table {table_p}:")
-    join_fields = arcpy.ListFields(table_p)
-    for field in join_fields:
-        arcpy.AddMessage(field.name)
-    arc_output("Field Display Complete")
+    conditions = [f"(BlockId = {block[0]} AND StatusId = {block[2]})" for block in block_array_p]
+    return "select * from BlockStatus where " + " OR ".join(conditions)
 
 
 # This function creates the temporary blocks feature class and generates the machine and people clearance zones
@@ -171,21 +142,12 @@ def find_clearance_zones(spatref_p, blocks_p, scratch_machine_p, scratch_people_
 def data_management(block_input_feature, equipment_buffer, people_buffer, roads, date_sql_string, elevation_datum_input,
                     blast_clearance_id, date_string, user, resourced_dir, cad_output_dir, mine_spatial_reference,
                     master_block_feature, master_clearance_feature, block_array, roads_master_fc):
-    # Create list to enable iteration for adding fields
-    clearance_list = [equipment_buffer, people_buffer]
-
-    # Create string to display useful output to user (block feature name)
+    # Create strings to display useful output to user (feature names)
     block_feature_name = str(block_input_feature).split("\\")[-1]
-    equipment_buffer_feature_name = str(equipment_buffer).split("\\")[-1]
-    people_buffer_feature_name = str(people_buffer).split("\\")[-1]
     roads_feature_name = str(roads).split("\\")[-1]
-    master_block_feature_name = str(master_block_feature).split("\\")[-1]
-    master_buffer_feature_name = str(master_clearance_feature).split("\\")[-1]
-    master_roads_feature_name = str(master_roads_fc).split("\\")[-1]
 
-    # Loop through all features and add fields
-    for feature in clearance_list:
-        # Create string to display useful output to user (feature name)
+    # Loop through the clearance features and add fields
+    for feature in [equipment_buffer, people_buffer]:
         feature_name = str(feature).split("\\")[-1]
         arc_output(f"Adding Fields to {feature_name}")
         arcpy.AddFields_management(feature, [["BlastClearId", "TEXT"], ["DateTime", "DATE"], ["Mine", "TEXT"],
@@ -209,7 +171,7 @@ def data_management(block_input_feature, equipment_buffer, people_buffer, roads,
     arc_output(f"Fields added to {roads_feature_name}")
 
     # Calculate Fields in all features, using a single call per feature
-    arc_output(f"Calculating Fields")
+    arc_output("Calculating Fields")
     calc_block_num(block_array, block_input_feature)
     common_values = [["DateTime", date_sql_string], ["Mine", f"'{elevation_datum_input}'"],
                      ["BlastClearId", f"'{blast_clearance_id}'"]]
@@ -221,7 +183,7 @@ def data_management(block_input_feature, equipment_buffer, people_buffer, roads,
         feature_name = str(feature).split("\\")[-1]
         arcpy.CalculateFields_management(feature, "PYTHON3", values + common_values)
         arc_output(f"{feature_name} Fields Calculated")
-    arc_output(f"Fields Calculated")
+    arc_output("Fields Calculated")
 
     # Call the Create CAD Folders function to create folders, export to CAD and copy CAD files
     blast_cad_file, reference_file = create_cad_folders(
@@ -239,15 +201,14 @@ def data_management(block_input_feature, equipment_buffer, people_buffer, roads,
 
     # Append to Master Features
     arc_output("Appending Features")
-    arcpy.Append_management(block_input_feature, master_block_feature, "TEST")
-    arc_output(f"{block_feature_name} appended to {master_block_feature_name}")
-    arcpy.Append_management(equipment_buffer, master_clearance_feature, "TEST")
-    arc_output(f"{equipment_buffer_feature_name} appended to {master_buffer_feature_name}")
-    arcpy.Append_management(people_buffer, master_clearance_feature, "TEST")
-    arc_output(f"{people_buffer_feature_name} appended to {master_buffer_feature_name}")
-    arc_output("Features Appended")
-    arcpy.Append_management(roads, roads_master_fc, "TEST")
-    arc_output(f"{roads_feature_name} appended to {master_roads_feature_name}")
+    for feature, master_feature in [(block_input_feature, master_block_feature),
+                                    (equipment_buffer, master_clearance_feature),
+                                    (people_buffer, master_clearance_feature),
+                                    (roads, roads_master_fc)]:
+        arcpy.Append_management(feature, master_feature, "TEST")
+        feature_name = str(feature).split("\\")[-1]
+        master_feature_name = str(master_feature).split("\\")[-1]
+        arc_output(f"{feature_name} appended to {master_feature_name}")
     arc_output("Features Appended")
 
     # Update the shared reference file, now that the blast is complete
@@ -255,14 +216,10 @@ def data_management(block_input_feature, equipment_buffer, people_buffer, roads,
 
     # Delete Scratch Features
     arc_output("Deleting Features")
-    arcpy.Delete_management(block_input_feature)
-    arc_output(f"{block_feature_name} Deleted")
-    arcpy.Delete_management(equipment_buffer)
-    arc_output(f"{equipment_buffer_feature_name} Deleted")
-    arcpy.Delete_management(people_buffer)
-    arc_output(f"{people_buffer_feature_name} Deleted")
-    arcpy.Delete_management(roads)
-    arc_output(f"{roads_feature_name} Deleted")
+    for feature in [block_input_feature, equipment_buffer, people_buffer, roads]:
+        feature_name = str(feature).split("\\")[-1]
+        arcpy.Delete_management(feature)
+        arc_output(f"{feature_name} Deleted")
     arc_output("Features Deleted")
 
 
@@ -314,33 +271,9 @@ def remove_blast_id(blast_table_p, blast_id_p, date_p, master_features_p):
 # This function returns the path of the folder where the CAD output of the blast is saved
 def get_blast_folder(date_string_p, user_p, blast_id_p, mine_p, cad_output_p):
     year = date_string_p[:4]
-    month_num = date_string_p[4:6]
-
-    # Depending on the month in which the script was run, choose the relevant month_dir variable to create the folder
-    if month_num == "01":
-        month_dir = "A_JAN"
-    elif month_num == "02":
-        month_dir = "B_FEB"
-    elif month_num == "03":
-        month_dir = "C_MAR"
-    elif month_num == "04":
-        month_dir = "D_APR"
-    elif month_num == "05":
-        month_dir = "E_MAY"
-    elif month_num == "06":
-        month_dir = "F_JUN"
-    elif month_num == "07":
-        month_dir = "G_JUL"
-    elif month_num == "08":
-        month_dir = "H_AUG"
-    elif month_num == "09":
-        month_dir = "I_SEP"
-    elif month_num == "10":
-        month_dir = "J_OCT"
-    elif month_num == "11":
-        month_dir = "K_NOV"
-    elif month_num == "12":
-        month_dir = "L_DEC"
+    month_dirs = ["A_JAN", "B_FEB", "C_MAR", "D_APR", "E_MAY", "F_JUN",
+                  "G_JUL", "H_AUG", "I_SEP", "J_OCT", "K_NOV", "L_DEC"]
+    month_dir = month_dirs[int(date_string_p[4:6]) - 1]
 
     dir_name = f"{date_string_p}_ID{blast_id_p}_{user_p}"
     return os.path.join(cad_output_p, mine_p, f"{year}\\{month_dir}\\{dir_name}")
@@ -485,12 +418,9 @@ def mine_check(mine_p):
 
 # This function is used to create an array containing the BlockId, Number, CurrentStatusId and LevelId
 def make_block_array(block_search_p, sde_block_path_p):
-    block_select_array = []
     with arcpy.da.SearchCursor(sde_block_path_p, ["BlockId", "Number", "CurrentStatusID", "LevelId"],
                                block_search_p) as cursor:
-        for row in cursor:
-            block_select_array.append([row[0], row[1], row[2], row[3]])
-    return block_select_array
+        return [list(row) for row in cursor]
 
 
 # This function is used to create a query layer to find blocks
@@ -509,12 +439,12 @@ def make_block_status_query_layer(sde_p, block_spat_ref_p, sde_block_query_p):
 # This function calculates block numbers based on the block ID
 def calc_block_num(block_array, block_temp_feature):
     arc_output("Calculating Block Numbers")
+    block_numbers = {block[0]: str(block[1]) for block in block_array}
     with arcpy.da.UpdateCursor(block_temp_feature, ["BlockId", "Number"]) as cursor:
         for row in cursor:
-            for block in block_array:
-                if row[0] == block[0]:
-                    row[1] = str(block[1])
-                    cursor.updateRow(row)
+            if row[0] in block_numbers:
+                row[1] = block_numbers[row[0]]
+                cursor.updateRow(row)
     arc_output("Block Numbers Calculated")
 
 
@@ -523,16 +453,7 @@ def calc_block_num(block_array, block_temp_feature):
 def block_file_to_list(blocks_file):
     with open(blocks_file) as file:
         # Remove slashes and surrounding whitespace, and skip blank lines
-        block_list = [line.replace("/", "").strip() for line in file if line.strip()]
-
-    # An empty list would result in an empty search string, which selects every block in the database
-    if len(block_list) == 0:
-        arcpy.AddError(f"No block numbers found in {blocks_file}.")
-        quit()
-
-    # TODO: Test Printout
-    arc_output(block_list)
-    return block_list
+        return [line.replace("/", "").strip() for line in file if line.strip()]
 
 
 # This function is used to select roads within 2000 meters of the blocks
@@ -549,6 +470,7 @@ def affected_roads(all_roads, block_input, scratch_roads_fc):
 
     return road_feature
 
+
 # Main Program
 
 # Workspace Variables
@@ -562,13 +484,12 @@ database_dir = os.path.join(execution_directory, "Databases")
 resources_dir = os.path.join(execution_directory, "Resources")
 working_gdb = os.path.join(database_dir, 'BlastClearance.gdb')
 scratch_gdb = os.path.join(workspace, 'scratch.gdb')
-archive_gdb = os.path.join(workspace, 'Archive.gdb')
 portal_backup_geodatabase = os.path.join(portal_backup_directory, "PortalBackups.gdb")
 block_inventory_sde = r"S:\Mining\MRM\SURVEY\DME\NEWGME\ARC\SDE_CONNECTIONS\BlockInventory.sde"
-date_string = datetime.today().strftime('%Y%m%d%H%M%S')
-arc_date_string = datetime.today().strftime('%m/%d/%Y %I:%M:%S %p')
-query_date_string = datetime.today().strftime("%Y-%m-%d %H:%M:%S")
-arc_sql_date = "'" + arc_date_string + "'"
+now = datetime.today()
+date_string = now.strftime('%Y%m%d%H%M%S')
+query_date_string = now.strftime("%Y-%m-%d %H:%M:%S")
+arc_sql_date = now.strftime("'%m/%d/%Y %I:%M:%S %p'")
 
 # Spatial Reference Variable
 sishen_local_spatial_reference = "PROJCS['Cape_Lo23_Sishen',GEOGCS['GCS_Cape',DATUM['D_Cape'," \
@@ -601,7 +522,6 @@ else:
     block_input = block_list
 
 # Derived Variables
-sde_block_status_path = os.path.join(block_inventory_sde, "BlockInventory.dbo.BlockStatus")
 sde_level_path = os.path.join(block_inventory_sde, "BlockInventory.dbo.Level")
 sde_elevation_datum_path = os.path.join(block_inventory_sde, "BlockInventory.dbo.ElevationDatum")
 sde_block_path = os.path.join(block_inventory_sde, "BlockInventory.dbo.Block")
@@ -610,7 +530,6 @@ machine_clear_single_scratch_fc = os.path.join(scratch_gdb, "TEMP_MACHINE_SINGLE
 people_clear_scratch_fc = os.path.join(scratch_gdb, "TEMP_PEOPLE")
 people_clear_single_scratch_fc = os.path.join(scratch_gdb, "TEMP_PEOPLE_SINGLE")
 sis_blasts_table = os.path.join(working_gdb, "SishenBlasts")
-temp_block_fc = os.path.join(scratch_gdb, "TEMP_BLOCKS")
 master_blocks_fc = os.path.join(working_gdb, "SisBlastBlocks")
 master_clearance_fc = os.path.join(working_gdb, "SisBlastClearanceZones")
 master_roads_fc = os.path.join(working_gdb, "SisBlastRoads")
