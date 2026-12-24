@@ -296,6 +296,7 @@ def get_blast_id(blast_table_p, mine_p, date_p):
 
 # This function removes the BlastID from the SishenBlasts table if the script fails after the ID was generated
 # The ID is kept if any features with the ID were already appended to the master features
+# Return True if the ID was removed
 def remove_blast_id(blast_table_p, blast_id_p, date_p, master_features_p):
     try:
         for master_feature in master_features_p:
@@ -304,7 +305,7 @@ def remove_blast_id(blast_table_p, blast_id_p, date_p, master_features_p):
                     arcpy.AddWarning(f"The script failed, but Blast Clearance ID {blast_id_p} was kept because "
                                      f"features were already appended to the master features.\n"
                                      f"Please check the master features for incomplete data.")
-                    return
+                    return False
 
         where_clause = "DateTime = timestamp " + "'" + date_p + "'"
         with arcpy.da.UpdateCursor(blast_table_p, ["BlastClearId"], where_clause) as cursor:
@@ -312,38 +313,18 @@ def remove_blast_id(blast_table_p, blast_id_p, date_p, master_features_p):
                 if str(row[0]) == blast_id_p:
                     cursor.deleteRow()
                     arcpy.AddWarning(f"The script failed. Blast Clearance ID {blast_id_p} was removed.")
-                    return
+                    return True
         arcpy.AddWarning(f"The script failed. Blast Clearance ID {blast_id_p} was not found and not removed.")
     # Do not hide the original error if the ID cannot be removed
     except Exception as error:
         arcpy.AddWarning(f"Blast Clearance ID {blast_id_p} could not be removed: {error}")
+    return False
 
 
-# This function is used to create a folder in the correct subfolder where the CAD output of the blast will be saved.
-def create_cad_folders(date_string_p, user_p, blast_id_p, mine_p, resources_p, cad_output_p, sis_spat_ref_p,
-                       block_fc_p, machine_fc_p, people_fc_p, roads_fc_p):
+# This function returns the path of the folder where the CAD output of the blast is saved
+def get_blast_folder(date_string_p, user_p, blast_id_p, mine_p, cad_output_p):
     year = date_string_p[:4]
     month_num = date_string_p[4:6]
-    reference_path = os.path.join(resources_p, "ReferenceFiles")
-    seed_file_path = os.path.join(resources_p, "BlastSeed.dgn")
-
-    # Build the paths for the mine
-    cad_name, master_name = MINE_CAD_FILES[mine_p]
-    mine_path = os.path.join(cad_output_p, mine_p)
-    cad_out_file = os.path.join(reference_path, cad_name)
-    master_blast_file = os.path.join(resources_p, master_name)
-
-    # Export Blocks and Clearance Zones to relevant CAD file
-    arc_output("Exporting Features to CAD")
-    features_to_export = [block_fc_p, machine_fc_p, people_fc_p, roads_fc_p]
-    with arcpy.EnvManager(outputCoordinateSystem=sis_spat_ref_p):
-        arcpy.ExportCAD_conversion(in_features=features_to_export,
-                                   Output_Type="DGN_V8",
-                                   Output_File=cad_out_file,
-                                   Ignore_FileNames="Ignore_Filenames_in_Tables",
-                                   Append_To_Existing="Overwrite_Existing_Files",
-                                   Seed_File=seed_file_path)
-    arc_output("Features Exported to CAD")
 
     # Depending on the month in which the script was run, choose the relevant month_dir variable to create the folder
     if month_num == "01":
@@ -371,12 +352,56 @@ def create_cad_folders(date_string_p, user_p, blast_id_p, mine_p, resources_p, c
     elif month_num == "12":
         month_dir = "L_DEC"
 
+    dir_name = f"{date_string_p}_ID{blast_id_p}_{user_p}"
+    return os.path.join(cad_output_p, mine_p, f"{year}\\{month_dir}\\{dir_name}")
+
+
+# This function removes the CAD folder of a blast if the script fails
+# Only the files created by this script are deleted, the folder is kept if it contains anything else
+def remove_blast_folder(blast_folder_p, date_string_p, blast_id_p):
+    try:
+        if not os.path.isdir(blast_folder_p):
+            return
+        for file_name in os.listdir(blast_folder_p):
+            if file_name.startswith(f"{date_string_p}_ID{blast_id_p}_") and file_name.lower().endswith(".dgn"):
+                os.remove(os.path.join(blast_folder_p, file_name))
+        if os.listdir(blast_folder_p):
+            arcpy.AddWarning(f"Folder {blast_folder_p} was kept because it contains other files.")
+        else:
+            os.rmdir(blast_folder_p)
+            arcpy.AddWarning(f"Folder {blast_folder_p} was removed.")
+    # Do not hide the original error if the folder cannot be removed
+    except Exception as error:
+        arcpy.AddWarning(f"Folder {blast_folder_p} could not be removed: {error}")
+
+
+# This function is used to create a folder in the correct subfolder where the CAD output of the blast will be saved.
+def create_cad_folders(date_string_p, user_p, blast_id_p, mine_p, resources_p, cad_output_p, sis_spat_ref_p,
+                       block_fc_p, machine_fc_p, people_fc_p, roads_fc_p):
+    reference_path = os.path.join(resources_p, "ReferenceFiles")
+    seed_file_path = os.path.join(resources_p, "BlastSeed.dgn")
+
+    # Build the paths for the mine
+    cad_name, master_name = MINE_CAD_FILES[mine_p]
+    cad_out_file = os.path.join(reference_path, cad_name)
+    master_blast_file = os.path.join(resources_p, master_name)
+
+    # Export Blocks and Clearance Zones to relevant CAD file
+    arc_output("Exporting Features to CAD")
+    features_to_export = [block_fc_p, machine_fc_p, people_fc_p, roads_fc_p]
+    with arcpy.EnvManager(outputCoordinateSystem=sis_spat_ref_p):
+        arcpy.ExportCAD_conversion(in_features=features_to_export,
+                                   Output_Type="DGN_V8",
+                                   Output_File=cad_out_file,
+                                   Ignore_FileNames="Ignore_Filenames_in_Tables",
+                                   Append_To_Existing="Overwrite_Existing_Files",
+                                   Seed_File=seed_file_path)
+    arc_output("Features Exported to CAD")
+
     # String variables to assist with the creation of File Paths
     mine_underscore = mine_p.replace(" ", "_")
-    dir_name = f"{date_string_p}_ID{blast_id_p}_{user_p}"
     blast_file_name = f"{date_string_p}_ID{blast_id_p}_{mine_underscore}.dgn"
-    dir_string = f"{year}\\{month_dir}\\{dir_name}"
-    save_dir = os.path.join(mine_path, dir_string)
+    save_dir = get_blast_folder(date_string_p, user_p, blast_id_p, mine_p, cad_output_p)
     blast_file_path = os.path.join(save_dir, blast_file_name)
     ref_copy_to_name = f"{date_string_p}_ID{blast_id_p}_REF.dgn"
     ref_copy_to_path = os.path.join(save_dir, ref_copy_to_name)
@@ -605,7 +630,7 @@ current_blast_id, current_user = get_blast_id(blast_table_p=sis_blasts_table,
                                               mine_p=mine_input,
                                               date_p=query_date_string)
 
-# Remove the blast ID again if any of the remaining steps fail
+# Remove the blast ID and its CAD folder again if any of the remaining steps fail
 try:
     # Create the buffer & blocks features
     machine_buff, people_buff, temp_block_feature = find_clearance_zones(spatref_p=block_inventory_db_spatial_reference,
@@ -640,8 +665,14 @@ try:
                     block_array=block_select_array,
                     roads_master_fc=master_roads_fc)
 except BaseException:
-    remove_blast_id(blast_table_p=sis_blasts_table,
-                    blast_id_p=current_blast_id,
-                    date_p=query_date_string,
-                    master_features_p=[master_blocks_fc, master_clearance_fc, master_roads_fc])
+    id_removed = remove_blast_id(blast_table_p=sis_blasts_table,
+                                 blast_id_p=current_blast_id,
+                                 date_p=query_date_string,
+                                 master_features_p=[master_blocks_fc, master_clearance_fc, master_roads_fc])
+    # Keep the CAD folder if the ID was kept, since it is still in use
+    if id_removed:
+        remove_blast_folder(blast_folder_p=get_blast_folder(date_string, current_user, current_blast_id, mine_input,
+                                                            cad_output_dir),
+                            date_string_p=date_string,
+                            blast_id_p=current_blast_id)
     raise
